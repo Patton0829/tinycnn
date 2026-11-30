@@ -1,0 +1,8 @@
+{
+  "name": "tinycnn",
+  "displayName": "轻量卷积故障诊断",
+  "version": "1.0.0",
+  "type": "python",
+  "entry": "train.py",
+  "description": "使用 64×64 单通道时频图训练深度可分离卷积网络。每个曲线点对应一个训练 epoch。"
+}
