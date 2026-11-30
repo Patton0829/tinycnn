@@ -156,7 +156,7 @@ class RunOutput:
 def run_training(name, size, train):
     folder = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=f"Train {name} on the shared Maoming images")
-    parser.add_argument("--data-dir", type=Path, default=folder.parent / "diagnose/data/images/maoming")
+    parser.add_argument("--data-dir", type=Path, default=folder / "data/images/maoming")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--seed", type=int, default=42)

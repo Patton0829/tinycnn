@@ -1,0 +1,58 @@
+[
+  {
+    "class_name": "in_ko",
+    "direction": "定位",
+    "code": "ko",
+    "fault_type": "空载",
+    "is_fault": true
+  },
+  {
+    "class_name": "in_normal",
+    "direction": "定位",
+    "code": "normal",
+    "fault_type": "正常",
+    "is_fault": false
+  },
+  {
+    "class_name": "in_失去表示",
+    "direction": "定位",
+    "code": "失去表示",
+    "fault_type": "表示失效",
+    "is_fault": true
+  },
+  {
+    "class_name": "in_解锁失效",
+    "direction": "定位",
+    "code": "解锁失效",
+    "fault_type": "解锁失效",
+    "is_fault": true
+  },
+  {
+    "class_name": "out_ko",
+    "direction": "反位",
+    "code": "ko",
+    "fault_type": "空载",
+    "is_fault": true
+  },
+  {
+    "class_name": "out_normal",
+    "direction": "反位",
+    "code": "normal",
+    "fault_type": "正常",
+    "is_fault": false
+  },
+  {
+    "class_name": "out_失去表示",
+    "direction": "反位",
+    "code": "失去表示",
+    "fault_type": "表示失效",
+    "is_fault": true
+  },
+  {
+    "class_name": "out_解锁失效",
+    "direction": "反位",
+    "code": "解锁失效",
+    "fault_type": "解锁失效",
+    "is_fault": true
+  }
+]

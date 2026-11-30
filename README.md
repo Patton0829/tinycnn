@@ -10,7 +10,7 @@ python3.11 -m venv .venv
 .venv/bin/python -u train.py
 ```
 
-默认读取同级 `diagnose` 目录下的 `data/images/maoming`。可用 `--data-dir` 指定其他位置。该图像目录的上一级应包含 `maoming_index.csv` 和 `maoming_labels.json`。
+默认读取仓库内 `data/images/maoming` 的 640 张茂名小波图像。可用 `--data-dir` 指定其他位置。该图像目录的上一级应包含 `maoming_index.csv` 和 `maoming_labels.json`。
 
 默认训练 100 轮，使用与 `diagnose` 一致的 449 条训练和 191 条验证样本。用 `--output` 指定 Slurm 作业结果目录，或在 `outputs/` 自动创建结果目录。用 `--epochs` 可调整轮数。
 
