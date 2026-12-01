@@ -4,7 +4,11 @@ import os
 
 from threadpoolctl import threadpool_limits
 
+from artifacts import publish_model
 from common import run_training
+
+
+IMAGE_SIZE = 64
 
 
 def train(dataset, epochs, seed, output):
@@ -16,7 +20,7 @@ def train(dataset, epochs, seed, output):
     tf.keras.utils.set_random_seed(seed)
     layer = tf.keras.layers
     model = tf.keras.Sequential([
-        layer.Input((64, 64, 1)),
+        layer.Input((IMAGE_SIZE, IMAGE_SIZE, 1)),
         layer.Conv2D(16, 3, strides=2, padding="same", activation="relu"),
         layer.SeparableConv2D(24, 3, strides=2, padding="same"),
         layer.BatchNormalization(),
@@ -50,9 +54,10 @@ def train(dataset, epochs, seed, output):
             epochs=epochs, batch_size=32, callbacks=[Progress()], verbose=0,
         )
         probabilities = model.predict(images, batch_size=64, verbose=0)
-        model.save(output.directory / "model.h5", include_optimizer=False)
+        publish_model(output.artifact_root, "tinycnn", dataset.classes, dataset.labels,
+                      lambda path: model.save(path, include_optimizer=False))
     return probabilities
 
 
 if __name__ == "__main__":
-    run_training("tinycnn", 64, train)
+    run_training("tinycnn", IMAGE_SIZE, train)

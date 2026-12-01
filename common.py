@@ -5,11 +5,14 @@ import csv
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import mkdtemp
 
 import numpy as np
-from PIL import Image
-from sklearn.metrics import accuracy_score, f1_score, log_loss, recall_score
+from sklearn.metrics import accuracy_score, log_loss
+
+from artifacts import (
+    append_log, load_image, load_labels, output_directory, output_lock,
+    staged_artifacts, start_training_output, write_json, write_predictions,
+)
 
 
 @dataclass
@@ -26,13 +29,9 @@ class Dataset:
         return ~self.validation
 
 
-def load_dataset(directory, size):
-    labels_path = directory.parent / f"{directory.name}_labels.json"
+def load_dataset(directory, size, *, validation_only=False):
+    labels = load_labels(directory.parent / f"{directory.name}_labels.json")
     index_path = directory.parent / f"{directory.name}_index.csv"
-    labels = {
-        label["class_name"]: label
-        for label in json.loads(labels_path.read_text(encoding="utf-8"))
-    }
     classes = sorted(labels)
     groups = {name: [] for name in classes}
     with index_path.open(encoding="utf-8-sig", newline="") as handle:
@@ -46,13 +45,13 @@ def load_dataset(directory, size):
         validation_count = int(0.3 * len(group))
         if not 0 < validation_count < len(group):
             raise ValueError(f"Class {name} needs enough images for both splits")
+        if validation_only:
+            group = group[:validation_count]
         for sample, record in enumerate(group):
             relative = Path(record["image"])
             if relative.parts != (name, relative.name):
                 raise ValueError(f"Invalid indexed image path: {relative}")
-            with Image.open(directory / relative) as image:
-                gray = image.convert("L").resize((size, size), Image.Resampling.BOX)
-                pixels.append(np.asarray(gray, dtype=np.float32))
+            pixels.append(load_image(directory / relative, size))
             records.append(record)
             truth.append(class_id)
             validation.append(sample < validation_count)
@@ -66,20 +65,37 @@ def load_dataset(directory, size):
     )
 
 
+def diagnosis_records(items):
+    return [
+        {
+            "sample_id": f"{item['domain']}:{item['image']}",
+            "image": f"data/images/{item['domain']}/{item['image']}",
+            "raw_file": item["raw_file"],
+            "raw_sample_index": int(item["sample_index"]),
+        }
+        for item in items
+    ]
+
+
+def load_validation(directory, size, indices):
+    dataset = load_dataset(directory, size, validation_only=True)
+    if not set(dataset.classes) <= indices.keys():
+        raise ValueError("The model is missing Maoming classes; supply matching images with --data-dir")
+    class_ids = np.asarray([indices[name] for name in dataset.classes])
+    return dataset.pixels, diagnosis_records(dataset.records), class_ids[dataset.truth]
+
+
 class RunOutput:
-    def __init__(self, directory):
+    def __init__(self, directory, epochs, artifact_root):
         self.directory = directory
+        self.artifact_root = artifact_root
+        self.epochs = epochs
         self.history = directory / "training.jsonl"
-        self.history.touch(exist_ok=False)
         self.accuracy, self.loss = {}, {}
 
-    def write_json(self, filename, value):
-        pending = self.directory / f".{filename}.tmp"
-        pending.write_text(
-            json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        pending.replace(self.directory / filename)
+    def log(self, message):
+        append_log(self.directory, message)
+        print(message, flush=True)
 
     def log_metrics(self, accuracy, loss, val_accuracy, val_loss):
         epoch = len(self.accuracy) + 1
@@ -94,10 +110,12 @@ class RunOutput:
         with self.history.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, allow_nan=False) + "\n")
         self.accuracy[epoch], self.loss[epoch] = row["accuracy"], row["loss"]
-        self.write_json("acc_data.json", self.accuracy)
-        self.write_json("loss_data.json", self.loss)
-        print(f"Epoch {epoch:03d}  acc={accuracy:.4f}  loss={loss:.4f}  "
-              f"val_acc={val_accuracy:.4f}  val_loss={val_loss:.4f}", flush=True)
+        write_json(self.directory, "acc_data.json", self.accuracy)
+        write_json(self.directory, "loss_data.json", self.loss)
+        self.log(
+            f"Epoch {epoch}/{self.epochs} - loss: {loss:.4f} - accuracy: {accuracy:.4f}"
+            f" - val_loss: {val_loss:.4f} - val_accuracy: {val_accuracy:.4f}"
+        )
 
     def log_probabilities(self, dataset, probabilities):
         predicted = probabilities.argmax(axis=1)
@@ -110,49 +128,6 @@ class RunOutput:
             log_loss(dataset.truth[validation], probabilities[validation], labels=labels),
         )
 
-    def write_predictions(self, dataset, probabilities):
-        predicted = probabilities.argmax(axis=1)
-        rows = []
-        for i in np.flatnonzero(dataset.validation):
-            item = dataset.records[i]
-            label = dataset.labels[dataset.classes[predicted[i]]]
-            rows.append({
-                "sample_id": f"{item['domain']}:{item['image']}",
-                "image": f"data/images/{item['domain']}/{item['image']}",
-                "raw_file": item["raw_file"],
-                "raw_sample_index": int(item["sample_index"]),
-                "predicted_class": label["class_name"],
-                "predicted_fault_type": label["fault_type"],
-                "predicted_direction": label["direction"],
-                "is_fault": label["is_fault"],
-                "confidence": float(probabilities[i, predicted[i]]),
-                "true_class": dataset.classes[dataset.truth[i]],
-                "correct": bool(predicted[i] == dataset.truth[i]),
-            })
-        with (self.directory / "predictions.csv").open("w", encoding="utf-8-sig", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-            writer.writeheader()
-            writer.writerows(rows)
-        faults = [row for row in rows if row["is_fault"] is True]
-        with (self.directory / "fault_records.jsonl").open("w", encoding="utf-8") as handle:
-            for row in faults:
-                handle.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
-
-        classes = {name: i for i, name in enumerate(dataset.classes)}
-        truth = dataset.truth[dataset.validation]
-        predicted = predicted[dataset.validation]
-        self.write_json("class_indices.json", classes)
-        self.write_json("diagnosis_summary.json", {
-            "sample_count": len(rows),
-            "predicted_fault_count": len(faults),
-            "accuracy": accuracy_score(truth, predicted),
-            "f1_macro": f1_score(truth, predicted, average="macro", zero_division=0),
-            "recall_macro": recall_score(truth, predicted, average="macro", zero_division=0),
-            "class_indices": classes,
-            "raw_waveforms_included": False,
-        })
-
-
 def run_training(name, size, train):
     folder = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=f"Train {name} on the shared Maoming images")
@@ -164,28 +139,26 @@ def run_training(name, size, train):
     if args.epochs < 1:
         parser.error("--epochs must be positive")
     dataset = load_dataset(args.data_dir.resolve(), size)
-    if args.output is None:
-        output_root = folder / "outputs"
-        output_root.mkdir(exist_ok=True)
-        directory = Path(mkdtemp(prefix="maoming-", dir=output_root))
-    else:
-        directory = args.output.resolve()
-        directory.mkdir(parents=True, exist_ok=True)
-    try:
-        output = RunOutput(directory)
-    except FileExistsError:
-        parser.error(f"output already contains a training run: {directory}")
-    output.write_json("run_config.json", {
-        "algorithm": name,
-        "data_dir": str(args.data_dir.resolve()),
-        "image_size": size,
-        "classes": dataset.classes,
-        "training_samples": int(dataset.training.sum()),
-        "validation_samples": int(dataset.validation.sum()),
-        "epochs": args.epochs,
-        "seed": args.seed,
-    })
-    print(f"[run] {name}; {dataset.training.sum()} train, {dataset.validation.sum()} validation; {directory}", flush=True)
-    probabilities = train(dataset, args.epochs, args.seed, output)
-    output.write_predictions(dataset, probabilities)
-    print(f"[done] {directory}", flush=True)
+    directory = output_directory(args.output)
+    with output_lock(directory):
+        start_training_output(directory)
+        with staged_artifacts(directory, "model", "diagnosis") as staged:
+            output = RunOutput(directory, args.epochs, staged)
+            write_json(directory, "run_config.json", {
+                "algorithm": name,
+                "data_dir": str(args.data_dir.resolve()),
+                "image_size": size,
+                "classes": dataset.classes,
+                "training_samples": int(dataset.training.sum()),
+                "validation_samples": int(dataset.validation.sum()),
+                "epochs": args.epochs,
+                "seed": args.seed,
+            })
+            output.log(f"[run] {name}; {dataset.training.sum()} train, {dataset.validation.sum()} validation; {directory}")
+            probabilities = train(dataset, args.epochs, args.seed, output)
+            records = diagnosis_records(dataset.records[i] for i in np.flatnonzero(dataset.validation))
+            write_predictions(
+                staged, records, probabilities[dataset.validation], dataset.classes, dataset.labels,
+                algorithm=name, split="validation", truth=dataset.truth[dataset.validation],
+            )
+        output.log(f"[done] {directory}")
