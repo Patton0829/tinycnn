@@ -124,24 +124,30 @@ def publish_model(output, algorithm, classes, labels, save):
     return bundle / model_file
 
 
+def prediction_row(record, scores, classes, labels, true_index=None):
+    predicted = int(scores.argmax())
+    label = labels[classes[predicted]]
+    row = {
+        **record,
+        "predicted_class": label["class_name"],
+        "predicted_fault_type": label["fault_type"],
+        "predicted_direction": label["direction"],
+        "is_fault": label["is_fault"],
+        "confidence": float(scores[predicted]),
+    }
+    if true_index is not None:
+        row.update(true_class=classes[true_index], correct=predicted == int(true_index))
+    return row
+
+
 def write_predictions(output, records, probabilities, classes, labels, *, algorithm, split, truth=None):
     if probabilities.shape != (len(records), len(classes)) or not np.isfinite(probabilities).all():
         raise ValueError("Model output does not match the images and class indices")
     predicted = probabilities.argmax(axis=1)
-    rows = []
-    for i, record in enumerate(records):
-        label = labels[classes[predicted[i]]]
-        row = {
-            **record,
-            "predicted_class": label["class_name"],
-            "predicted_fault_type": label["fault_type"],
-            "predicted_direction": label["direction"],
-            "is_fault": label["is_fault"],
-            "confidence": float(probabilities[i, predicted[i]]),
-        }
-        if truth is not None:
-            row.update(true_class=classes[truth[i]], correct=bool(predicted[i] == truth[i]))
-        rows.append(row)
+    rows = [
+        prediction_row(record, probabilities[i], classes, labels, truth[i] if truth is not None else None)
+        for i, record in enumerate(records)
+    ]
     faults = [row for row in rows if row["is_fault"] is True]
     summary = {
         "algorithm": algorithm,
@@ -192,7 +198,7 @@ def load_test_images(directory, size, indices, *, labeled):
     return pixels, records, truth
 
 
-def run_prediction(name, size, predict, load_validation):
+def run_prediction(name, size, load_predictor, load_validation):
     folder = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=f"Diagnose validation or test images with a trained {name} model")
     parser.add_argument("--model", type=Path,
@@ -202,6 +208,7 @@ def run_prediction(name, size, predict, load_validation):
                         help="PNG test images (default: the bundled Maoming validation split)")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--labeled", action="store_true", help="Read true classes from subdirectory names")
+    parser.add_argument("--stream", action="store_true", help="Emit one @monitor JSON record per image")
     args = parser.parse_args()
     output = output_directory(args.output)
     model_path = args.model.resolve()
@@ -245,7 +252,23 @@ def run_prediction(name, size, predict, load_validation):
                 pixels, records, truth = load_test_images(directory, size, indices, labeled=args.labeled)
         except ValueError as error:
             parser.error(str(error))
-        probabilities = predict(model_path, pixels)
+        predict = load_predictor(model_path)
+        if args.stream:
+            total = len(records)
+            print("@monitor " + json.dumps({"type": "start", "total": total}), flush=True)
+            probabilities = []
+            for index, record in enumerate(records):
+                scores = predict(pixels[index:index + 1])
+                if scores.shape != (1, len(classes)) or not np.isfinite(scores).all():
+                    raise ValueError("Model output does not match the image and class indices")
+                probabilities.append(scores[0])
+                row = prediction_row(record, scores[0], classes, labels,
+                                     truth[index] if truth is not None else None)
+                event = {"type": "sample", "index": index + 1, "total": total, "record": row}
+                print("@monitor " + json.dumps(event, ensure_ascii=False, allow_nan=False), flush=True)
+            probabilities = np.asarray(probabilities)
+        else:
+            probabilities = predict(pixels)
         with staged_artifacts(output, "diagnosis") as staged:
             write_predictions(staged, records, probabilities, classes, labels,
                               algorithm=name, split=split, truth=truth)
